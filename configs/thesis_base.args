@@ -1,0 +1,61 @@
+# ═══════════════════════════════════════════════════════════════════════
+# Thesis Experiment Base Parameters
+# All experiments include this file via @configs/thesis_base.args and override specifics via CLI flags
+# ═══════════════════════════════════════════════════════════════════════
+
+# ── Formation Scale ───────────────────────────────────────────────────
+--n_drones_per_group 1
+--batch_size 64
+
+# ── Training Hyperparameters ──────────────────────────────────────────
+--num_iters 5000
+--timesteps 150
+--lr 1e-3
+--grad_decay 0.4
+
+# ── Scene Generation ─────────────────────────────────────────────────
+--random_scene
+--safe_spawn
+--safe_clearance 1.0
+--force_cross_map
+--spawn_z_max 3.0
+--arena_range 8.0
+--ground_ratio 0.6
+--num_samples 50000
+--enable_dynamic_obstacles
+
+# ── Camera / Rendering ────────────────────────────────────────────────
+--image_height 48
+--image_width 64
+--hfov 79
+--depth_max 24.0
+--depth_min 0.3
+--cam_angle 10
+--cam_rand_rpy 2.0
+--cam_rand_xy 0.02
+
+# ── Default Loss Weights ──────────────────────────────────────────────
+--coef_v 1.0
+--coef_v_pred 2.0
+--coef_collide 5.0
+--coef_obj_avoidance 2.0
+--coef_d_acc 0.01
+--coef_d_jerk 0.001
+--coef_lateral 0.3
+--coef_ground_affinity 0.01
+--ga_z_ceiling 5.0
+--window_size 30
+
+# ── Default Model ─────────────────────────────────────────────────────
+--model_type bigger
+--sensor_mode depth
+
+# ── Physical Parameters ───────────────────────────────────────────────
+--margin_min 0.3
+--margin_max 0.8
+--noise_std 0.04
+--random_init_yaw
+
+# ── Checkpointing ─────────────────────────────────────────────────────
+--save_freq 200
+--gpu 0

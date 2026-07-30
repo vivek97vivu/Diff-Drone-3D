@@ -1,0 +1,235 @@
+import torch
+
+_FALLBACK_FWD = None  # Cached fallback vector (lazy initialization, created on first call)
+
+# sensor_mode -> Set of modes requiring LiDAR (avoids repeated string comparisons)
+_LIDAR_MODES = frozenset({'lidar', 'fusion'})
+
+
+def compute_local_frame(R: torch.Tensor) -> torch.Tensor:
+    """Construct local horizontal coordinate system aligned with training, based on body orientation."""
+    global _FALLBACK_FWD
+    fwd = R[:, :, 0].clone()
+    up = torch.zeros_like(fwd)
+    fwd[:, 2] = 0
+    up[:, 2] = 1
+    if _FALLBACK_FWD is None or _FALLBACK_FWD.device != fwd.device or _FALLBACK_FWD.dtype != fwd.dtype:
+        _FALLBACK_FWD = torch.tensor([1.0, 0.0, 0.0], device=fwd.device, dtype=fwd.dtype)
+    fallback = _FALLBACK_FWD.expand_as(fwd)
+    fwd_norm = torch.norm(fwd, p=2, dim=-1, keepdim=True)
+    fwd = torch.where(fwd_norm > 1e-6, fwd / (fwd_norm + 1e-8), fallback)
+    left = torch.linalg.cross(up, fwd)
+    return torch.stack([fwd, left, up], -1)
+
+
+def preprocess_depth_for_model(
+    depth: torch.Tensor,
+    depth_min: float,
+    depth_max: float,
+    noise_std: float = 0.0,
+) -> torch.Tensor:
+    """Convert rendered depth map to model input format shared across training/inference."""
+    bg_mask = (depth < 0) | (depth > depth_max)
+    x = depth.clamp(depth_min, depth_max)
+    x = 3.0 / x - 0.6
+    x = x.masked_fill(bg_mask, 0.0)
+    if noise_std > 0:
+        x = x + torch.randn_like(x) * noise_std
+    return x.unsqueeze(1)
+
+
+def compute_navigation_metrics_torch(
+    target_dist_history: torch.Tensor,
+    collision_history: torch.Tensor,
+    speed_history: torch.Tensor,
+    reach_radius: float = 0.5,
+) -> dict:
+    """Compute strict navigation metrics based on full trajectory."""
+    if isinstance(target_dist_history, list):
+        target_dist_history = torch.stack(target_dist_history)
+    if isinstance(collision_history, list):
+        collision_history = torch.stack(collision_history)
+    if isinstance(speed_history, list):
+        speed_history = torch.stack(speed_history)
+
+    target_dist_history = target_dist_history.float()
+    collision_history = collision_history.bool()
+    speed_history = speed_history.float()
+
+    # collision_history may be (T, B) or (T, S, B) (sub-step subdivision);
+    # Must fold to (T*S, B) before checking any along dim=0 to ensure correct tensor shape.
+    if collision_history.dim() == 3:
+        collision_history = collision_history.flatten(0, 1)
+    collision_free = ~collision_history.any(dim=0)
+    reached_target = (target_dist_history <= reach_radius).any(dim=0)
+    success = collision_free & reached_target
+
+    initial_dist = target_dist_history[0]
+    best_dist = target_dist_history.min(dim=0).values
+    final_dist = target_dist_history[-1]
+    progress = ((initial_dist - best_dist) / initial_dist.clamp_min(1e-6)).clamp(0.0, 1.0)
+    avg_speed = speed_history.mean(dim=0)
+    max_speed = speed_history.max(dim=0).values
+
+    return {
+        'success_rate': success.float().mean(),
+        'reach_rate': reached_target.float().mean(),
+        'collision_free_rate': collision_free.float().mean(),
+        'goal_progress': progress.mean(),
+        'goal_distance_best': best_dist.mean(),
+        'goal_distance_final': final_dist.mean(),
+        'avg_speed': avg_speed.mean(),
+        'max_speed': max_speed.mean(),
+        'ar': (success.float() * avg_speed).mean(),
+        'task_score': (collision_free.float() * progress * avg_speed).mean(),
+    }
+
+
+def compute_navigation_metrics_np(
+    target_dist_history,
+    collision_history,
+    reach_radius: float = 0.5,
+) -> dict:
+    """NumPy version for evaluation and visualization summaries."""
+    import numpy as np
+
+    target_dist_history = np.asarray(target_dist_history, dtype=np.float64)
+    collision_history = np.asarray(collision_history, dtype=bool)
+
+    collision_free = not collision_history.any()
+    reached_target = bool((target_dist_history <= reach_radius).any())
+    success = collision_free and reached_target
+
+    initial_dist = float(target_dist_history[0])
+    best_dist = float(target_dist_history.min())
+    final_dist = float(target_dist_history[-1])
+    progress = max(0.0, min(1.0, (initial_dist - best_dist) / max(initial_dist, 1e-6)))
+
+    return {
+        'collision_free': collision_free,
+        'reached_target': reached_target,
+        'success': success,
+        'initial_dist': initial_dist,
+        'best_dist': best_dist,
+        'final_dist': final_dist,
+        'progress': progress,
+    }
+
+
+# ============================================================
+# DronePolicy: Model inference pipeline adapter (decouples model and training loop)
+# ============================================================
+
+class DronePolicy:
+    """
+    Wraps observation construction -> model forward pass -> action postprocessing into a unified interface.
+
+    Any model satisfying ``forward(x, v, hx) -> (act, aux, hx)`` can be plugged in directly.
+    Training/evaluation loop calls ``policy.infer(...)`` to obtain thrust commands.
+
+    sensor_mode:
+      - 'depth':  Depth map input only (default, backward compatible)
+      - 'lidar':  LiDAR range map input only
+      - 'fusion': Depth map + LiDAR dual-branch input
+    """
+
+    def __init__(self, model, g_std, depth_min, depth_max, no_odom=False,
+                 sensor_mode='depth', lidar_sensor=None):
+        """
+        Args:
+            model: nn.Module, interface forward(x, v, hx) -> (act_raw, aux, hx)
+            g_std: (3,) Gravity vector
+            depth_min, depth_max: Depth clipping range
+            no_odom: Whether to omit odometry velocity observation
+            sensor_mode: 'depth' | 'lidar' | 'fusion'
+            lidar_sensor: LiDARSensor instance (required if sensor_mode contains LiDAR)
+        """
+        self.model = model
+        self.g_std = g_std
+        self.depth_min = depth_min
+        self.depth_max = depth_max
+        self.no_odom = no_odom
+        self.sensor_mode = sensor_mode
+        self.lidar_sensor = lidar_sensor
+
+        if sensor_mode in _LIDAR_MODES:
+            assert lidar_sensor is not None, \
+                f"sensor_mode='{sensor_mode}' requires a lidar_sensor instance"
+
+    # ---- Main Interface ----
+
+    def infer(self, depth, R, v, target_v_raw, margin, max_speed,
+              thr_est_error, hx, depth_noise_std=0.0):
+        """
+        Single-step complete inference pipeline.
+
+        Args:
+            depth:  (B, H, W) Rendered depth map
+            R:      (B, 3, 3) Body rotation matrix (body->world)
+            v:      (B, 3) World-frame velocity
+            target_v_raw: (B, 3) Direction vector to target in world frame
+            margin: (B,) Safety radius margin
+            max_speed: (B, 1) Target speed limit
+            thr_est_error: (B, 1) Thrust estimation error coefficient
+            hx:     GRU hidden state or None
+            depth_noise_std: Depth noise standard deviation
+
+        Returns:
+            act_cmd:  (B, 3) Thrust command
+            v_pred:   (B, 3) Predicted velocity
+            target_v: (B, 3) Truncated target velocity
+            hx:       Updated GRU hidden state
+        """
+        B = depth.shape[0]
+
+        # Local horizontal frame
+        R_local = compute_local_frame(R)
+
+        # Target velocity truncation
+        target_v_norm = torch.norm(target_v_raw, p=2, dim=-1, keepdim=True)
+        target_v_unit = target_v_raw / (target_v_norm + 1e-6)
+        target_v = target_v_unit * torch.minimum(target_v_norm, max_speed)
+
+        # Transform to local frame
+        target_v_local = (target_v[:, None] @ R_local).squeeze(1)
+        local_v = (v[:, None] @ R_local).squeeze(1)
+
+        # State vector
+        parts = [target_v_local, R[:, 2], margin[:, None]]
+        if not self.no_odom:
+            parts.insert(0, local_v)
+        state = torch.cat(parts, dim=-1)
+
+        # ---- Construct model input and forward pass based on sensor_mode ----
+        if self.sensor_mode == 'depth':
+            x = preprocess_depth_for_model(
+                depth, self.depth_min, self.depth_max, depth_noise_std)
+            act_raw, img_feat, hx = self.model(x, state, hx)
+
+        elif self.sensor_mode == 'lidar':
+            range_img = self.lidar_sensor.depth_to_range_image(depth)
+            x_lidar = self.lidar_sensor.preprocess(range_img, depth_noise_std)
+            act_raw, img_feat, hx = self.model(x_lidar, state, hx)
+
+        elif self.sensor_mode == 'fusion':
+            x_depth = preprocess_depth_for_model(
+                depth, self.depth_min, self.depth_max, depth_noise_std)
+            range_img = self.lidar_sensor.depth_to_range_image(depth)
+            x_lidar = self.lidar_sensor.preprocess(range_img, depth_noise_std)
+            act_raw, img_feat, hx = self.model(x_depth, x_lidar, state, hx)
+
+        else:
+            raise ValueError(f"Unknown sensor_mode: {self.sensor_mode}")
+
+        self._last_img_feat = img_feat  # For CMA-ES DecayController
+
+        # Action postprocessing: local->world + thrust conversion
+        act_world = R_local @ act_raw.reshape(B, 3, 2)
+        a_pred, v_pred = act_world.unbind(-1)
+        act_cmd = (a_pred - v_pred - self.g_std) * thr_est_error + self.g_std
+
+        return act_cmd, v_pred, target_v, hx
+
+    def reset(self):
+        """Reset model hidden state (called at start of new episode)."""
+        self.model.reset()
