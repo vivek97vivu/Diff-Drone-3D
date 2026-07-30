@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
+
 """
 Analyze the progress distribution of all failed episodes across 4 experiments.
 Generates a histogram figure for thesis use.

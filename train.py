@@ -5,6 +5,12 @@ End-to-end differentiable policy training in PyTorch and PyTorch3D.
 """
 
 import os
+import sys
+from pathlib import Path
+
+# Add src/ directory to python import search path
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'src'))
+
 import gc
 import argparse
 import subprocess

@@ -218,23 +218,25 @@ python visualize_eval.py \
 
 ```
 .
-├── train.py                  # Main trainer script
-├── model.py                  # Policy architectures & CMA-ES controllers
-├── drone_env.py              # Differentiable quadrotor environment
-├── drone_dynamics.py         # Verlet dynamics + GDecay gradient stabilization
-├── drone_renderer.py         # PyTorch3D MeshRasterizer wrapper
-├── drone_renderer_dynamic.py # Dynamic obstacle rendering pipeline
-├── scene_generator.py        # Procedural mesh scene generator
-├── lidar_sensor.py           # Differentiable LiDAR sensor simulation
-├── loss.py                   # 12-term composite loss formulation
-├── navigation_utils.py       # Policy inference wrapper
-├── training_monitor.py       # TensorBoard & CSV logging
-├── visualize_eval.py         # Evaluation and rendering script
-├── configs/                  # Training argument files (.args)
-├── assets/                   # README images & GIF animations
-├── data/                     # 3D meshes (drone, obstacles, primitives)
-├── testscript/               # Batch evaluation & analysis utilities
-└── viz_results/              # Rendered outputs and log metrics
+├── train.py                  # Main training CLI entry point
+├── visualize_eval.py         # Evaluation & visualization CLI entry point
+├── src/                      # Core Package Library
+│   ├── drone_env.py          # Differentiable quadrotor environment
+│   ├── drone_dynamics.py     # Verlet dynamics + GDecay gradient stabilization
+│   ├── drone_renderer.py     # PyTorch3D MeshRasterizer wrapper
+│   ├── drone_renderer_dynamic.py # Dynamic obstacle rendering pipeline
+│   ├── scene_generator.py    # Procedural mesh scene composer
+│   ├── lidar_sensor.py       # Differentiable 3D LiDAR sensor simulation
+│   ├── model.py              # 10 Policy architectures & 4 CMA-ES controllers
+│   ├── loss.py               # 12-term composite loss formulation
+│   ├── navigation_utils.py   # Policy inference adapter
+│   └── training_monitor.py   # CSV & TensorBoard logging
+├── configs/                  # Training configuration files (.args)
+├── assets/                   # README graphics & animated GIFs
+├── data/                     # 3D Mesh assets (.obj, .mtl)
+├── scripts/                  # Batch evaluation & analysis scripts
+├── notebooks/                # Jupyter notebook demonstrations
+└── viz_results/              # Rendered visualization outputs (videos, plots)
 ```
 
 ---

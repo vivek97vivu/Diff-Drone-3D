@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
+
 """Batch evaluation across all experiments with fixed seed."""
 import subprocess, os, sys, re, json, csv
 from pathlib import Path
