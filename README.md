@@ -241,17 +241,6 @@ python visualize_eval.py \
 
 ---
 
-## 📜 Citation & References
-
-```bibtex
-@article{zhang2025learning,
-  title   = {Learning vision-based agile flight via differentiable physics},
-  author  = {Zhang, Yuang and Hu, Yu and Song, Yunlong and Zou, Danping and Lin, Weiyao},
-  journal = {Nature Machine Intelligence},
-  year    = {2025},
-  publisher = {Nature Publishing Group}
-}
-```
 
 ---
 
